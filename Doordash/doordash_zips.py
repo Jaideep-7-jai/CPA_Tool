@@ -212,8 +212,8 @@ def _create_combined_outputs(request_id, run_dir: Path, path_date, results, log)
     client_name = request_data["client_name"]
     criteria_type = request_data["criteria_type"].title()
     request_type = request_data["request_type"]
-    email_name = f"{client_name}_{criteria_type}_{request_type}_EMAIL_{path_date}.csv"
-    md5_name = f"{client_name}_{criteria_type}_{request_type}_MD5HASH_{path_date}.csv"
+    email_name = f"{client_name}_{criteria_type}_EMAIL_{path_date}.csv"
+    md5_name = f"{client_name}_{criteria_type}_MD5HASH_{path_date}.csv"
     email_s3 = f"{S3_BASE}/Doordash/{path_date}/{request_data['request_name']}/FINAL_EMAIL"
     md5_s3 = f"{S3_BASE}/Doordash/{path_date}/{request_data['request_name']}/FINAL_ARCAMAX_MD5"
     complete_paths = [

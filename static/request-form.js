@@ -1,7 +1,7 @@
 /**
  * CPA Tool – New Request Form Handler
  * Handles:
- *   - Doordash auto-fill (client, criteria, comp type, channel)
+ *   - Doordash defaults (criteria, comp type, channel)
  *   - Multi-channel checkbox selection with single-click toggle
  *   - Request name uniqueness check (debounced)
  *   - Client name uniqueness check for the current day (debounced)
@@ -62,6 +62,8 @@ document.addEventListener('DOMContentLoaded', () => {
   const zipRadiusFields = document.getElementById('zipRadiusFields');
   const zipRadiusEl = document.getElementById('zip_radius');
   const zipRadiusValueEl = document.getElementById('zip_radius_value');
+  const doordashOrangeGroup = document.getElementById('doordashOrangeGroup');
+  const doordashOrangeEmailOnly = document.getElementById('doordash_orange_email_only');
   const criteriaRows = [];
 
   function syncResponderDaysValue() {
@@ -362,6 +364,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function updateChannelChoices() {
     const isDoordash = requestTypeEl.value === 'Doordash';
+    doordashOrangeGroup.classList.toggle('hidden', !isDoordash);
+    doordashOrangeEmailOnly.disabled = !isDoordash;
 
     // Apptness is an available channel only for Doordash requests.
     apptnessLabel.classList.toggle('hidden', !isDoordash);
@@ -386,14 +390,10 @@ document.addEventListener('DOMContentLoaded', () => {
     channelGroup.classList.toggle('hidden', requestTypeEl.value === '');
 
     if (isDoordash) {
-      clientNameEl.value  = 'Doordash';
-      clientNameEl.setAttribute('readonly', true);
       // Doordash always runs ALL channels. Keep the selection and all labels
       // visible, while locking the group so the end user cannot change it.
       setChannelLock(true, 'ALL');
     } else {
-      clientNameEl.removeAttribute('readonly');
-      if (clientNameEl.value === 'Doordash') clientNameEl.value = '';
       setChannelLock(false);
     }
     if (criteriaBuilderGroup) {
