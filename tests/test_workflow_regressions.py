@@ -5,11 +5,13 @@ import gzip
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import types
 import unittest
+import uuid
 from pathlib import Path
 from unittest.mock import patch
 
@@ -31,6 +33,75 @@ LOG = logging.getLogger(__name__)
 
 
 class WorkflowRegressions(unittest.TestCase):
+    def test_doordash_submit_validates_and_stores_entered_client(self):
+        source = ast.parse(Path("app.py").read_text())
+        node = next(n for n in source.body
+                    if isinstance(n, ast.FunctionDef) and n.name == "submit_request")
+        node.decorator_list = []
+        class Form(dict):
+            def getlist(self, key):
+                return [self[key]] if key in self else []
+        class Upload:
+            filename = "zips.csv"
+            def save(self, path):
+                Path(path).write_text("zip\n10001\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            saved = []
+            taken = []
+            scope = {
+                "request": types.SimpleNamespace(form=Form(request_name="Request_1",
+                    request_type="Doordash", client_name="My_Client", channel="ALL"),
+                    files={"zip_file": Upload()}),
+                "jsonify": lambda value: value, "re": re, "json": json, "uuid": uuid,
+                "Path": Path, "UPLOAD_DIR": Path(tmp), "BASE_DIR": Path(tmp),
+                "session": {"user_id": 1}, "is_request_name_taken": lambda name: False,
+                "is_client_name_taken_today": lambda name: taken.append(name) or False,
+                "insert_request": lambda record: saved.append(record) or 1,
+                "build_command": lambda *args: ["job"], "update_request_db": lambda *a, **k: None,
+                "threading": types.SimpleNamespace(Thread=lambda **kwargs: types.SimpleNamespace(start=lambda: None)),
+                "shlex": __import__("shlex"), "run_job": lambda *args: None,
+            }
+            exec(compile(ast.Module(body=[node], type_ignores=[]), "app.py", "exec"), scope)
+            self.assertTrue(scope["submit_request"]()["ok"])
+            self.assertEqual(taken, ["My_Client"])
+            self.assertEqual(saved[0]["client_name"], "My_Client")
+            scope["is_client_name_taken_today"] = lambda name: True
+            response, status = scope["submit_request"]()
+            self.assertEqual(status, 400)
+            self.assertIn("already used today", response["error"])
+            scope["request"].form["client_name"] = ""
+            response, status = scope["submit_request"]()
+            self.assertEqual(status, 400)
+            self.assertIn("Client Name is required", response["error"])
+
+    def test_doordash_delivery_filenames_use_entered_client(self):
+        request = {"id": 1, "client_name": "My_Client", "criteria_type": "zips",
+                   "request_type": "Doordash", "request_name": "Request_1",
+                   "comp_type": "include"}
+        results = {"ARCAMAX": {"status": "COMPLETE_EXPORTED", "perm_table": "TEST"}}
+        def download(s3, download_dir, output_dir, filename, channel, log, **kwargs):
+            output_dir.mkdir(parents=True, exist_ok=True)
+            (output_dir / filename).write_text("email\na@example.com\n")
+            return 2
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(processor, "fetch_request_details", return_value=request):
+                context = processor._build_common_context(1, "ORANGE", root)
+            self.assertTrue(context["output_file"].startswith("My_Client_Zips_Doordash_ORANGE_"))
+            with patch.object(doordash, "fetch_request_details", return_value=request), \
+                 patch.object(doordash, "run_command"), \
+                 patch.object(doordash, "_download_and_combine", side_effect=download), \
+                 patch.object(doordash, "_drop_perm_table"), \
+                 patch.object(doordash, "_post_to_ftp", return_value="ftp/path"):
+                outputs = doordash._create_combined_outputs(1, root, "20261202", results, LOG)
+            self.assertEqual([item["file"] for item in outputs], [
+                "My_Client_Zips_Doordash_EMAIL_20261202.zip",
+                "My_Client_Zips_Doordash_MD5HASH_20261202.zip"])
+            for item in outputs:
+                import zipfile
+                with zipfile.ZipFile(item["final_file_path"]) as archive:
+                    self.assertEqual(archive.namelist(), [item["file"][:-4] + ".csv"])
+
     def test_notifications_use_only_configured_cpa_and_tech_lists(self):
         with patch.object(utils, "CPAUSER_EMAIL", ["cpa@example.com"]):
             with patch.object(utils, "TECH_NOTIFICATION_RECIPIENTS", ["tech@example.com"]):

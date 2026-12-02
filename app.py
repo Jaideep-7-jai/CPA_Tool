@@ -1319,7 +1319,6 @@ def submit_request():
     if request_type not in {'Suppression', 'Mailing', 'Doordash'}:
         return jsonify({'ok': False, 'error': 'Invalid request type.'}), 400
     if request_type == 'Doordash':
-        client_name   = 'Doordash'
         criteria_type = 'zips'
         comp_type     = 'include'
         channel_list  = ['ALL']
