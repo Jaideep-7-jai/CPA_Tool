@@ -71,6 +71,13 @@ installations that do not run `init_db()` must apply that migration separately.
 
 Every major action is logged in the request's `logs/` directory.
 
+Requests are supervised by a separate `job_runner.py` process, so a Gunicorn
+worker restart does not terminate the supervisor or its processing job. The
+supervisor writes startup errors to `output/<request-name>/job_runner.log`.
+The existing `JOB_TIMEOUT_SECONDS` limit still applies. This is not a durable
+job queue: a server reboot or a supervisor being killed can still interrupt a
+request, and interrupted requests are not automatically restarted.
+
 ## ZIP radius configuration
 
 ZIP radius is available to requests with a ZIP criterion and to DoorDash.

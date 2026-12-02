@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 import uuid
@@ -97,8 +98,8 @@ class WorkflowRegressions(unittest.TestCase):
                 "is_client_name_taken_today": lambda name: taken.append(name) or False,
                 "insert_request": lambda record: saved.append(record) or 1,
                 "build_command": lambda *args: ["job"], "update_request_db": lambda *a, **k: None,
-                "threading": types.SimpleNamespace(Thread=lambda **kwargs: types.SimpleNamespace(start=lambda: None)),
-                "shlex": __import__("shlex"), "run_job": lambda *args: None,
+                "launch_job": lambda *args: 123,
+                "shlex": __import__("shlex"),
             }
             exec(compile(ast.Module(body=[node], type_ignores=[]), "app.py", "exec"), scope)
             self.assertTrue(scope["submit_request"]()["ok"])
@@ -116,6 +117,33 @@ class WorkflowRegressions(unittest.TestCase):
             response, status = scope["submit_request"]()
             self.assertEqual(status, 400)
             self.assertIn("Client Name is required", response["error"])
+
+    def test_supervisor_survives_launcher_exit(self):
+        # Use the real runner and launcher logic with a fake app module: the
+        # spawning process exits immediately, then the detached job finishes.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "job_runner.py").write_text(Path("job_runner.py").read_text())
+            (root / "app.py").write_text(
+                "import time\nfrom pathlib import Path\n"
+                "def run_job(uuid, name, cmd, output_dir):\n"
+                "    time.sleep(0.4)\n"
+                "    Path(output_dir, 'completed').write_text(uuid + ':' + cmd[0])\n"
+            )
+            source = ast.parse(Path("app.py").read_text())
+            node = next(n for n in source.body
+                        if isinstance(n, ast.FunctionDef) and n.name == "launch_job")
+            launcher = ast.unparse(node)
+            script = ("import json, subprocess, sys, threading\nfrom pathlib import Path\n"
+                      "BASE_DIR = Path(sys.argv[1])\n" + launcher + "\n"
+                      "launch_job('request-1', 'name', ['work'], str(BASE_DIR))\n")
+            result = subprocess.run([sys.executable, "-c", script, str(root)],
+                                    capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            deadline = time.monotonic() + 5
+            while not (root / "completed").exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertEqual((root / "completed").read_text(), "request-1:work")
 
     def test_doordash_delivery_filenames_use_entered_client(self):
         request = {"id": 1, "client_name": "My_Client", "criteria_type": "zips",

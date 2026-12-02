@@ -7,6 +7,7 @@ import subprocess
 import threading
 import uuid
 import shlex
+import sys
 import json
 import os
 import re
@@ -944,6 +945,28 @@ def run_job(request_uuid, request_name, cmd, output_dir):
         _send_failure_notification_if_needed(request_uuid, str(exc), output_dir)
 
 
+def launch_job(request_uuid, request_name, cmd, output_dir):
+    """Run the job supervisor outside the lifetime of the Gunicorn worker."""
+    runner_dir = Path(output_dir)
+    runner_dir.mkdir(parents=True, exist_ok=True)
+    runner_log = runner_dir / "job_runner.log"
+    args = [sys.executable, str(BASE_DIR / "job_runner.py"), request_uuid,
+            request_name, output_dir, json.dumps(cmd)]
+    with runner_log.open("ab") as log_stream:
+        proc = subprocess.Popen(
+            args, cwd=str(BASE_DIR), stdin=subprocess.DEVNULL,
+            stdout=log_stream, stderr=subprocess.STDOUT,
+            start_new_session=True, close_fds=True,
+        )
+    # Reap the supervisor if this worker remains alive. A worker restart does
+    # not stop the supervisor; its new parent reaps it when it exits.
+    try:
+        threading.Thread(target=proc.wait, daemon=True).start()
+    except RuntimeError:
+        pass  # The supervisor has already started and must not be resubmitted.
+    return proc.pid
+
+
 
 def _persist_filedetails_to_db(request_uuid, request_name, output_dir):
     """
@@ -1540,11 +1563,13 @@ def submit_request():
     cmd = build_command(payload, db_id, saved_zip)
     update_request_db(request_uuid, command_text=" ".join(shlex.quote(c) for c in cmd))
 
-    threading.Thread(
-        target=run_job,
-        args=(request_uuid, request_name, cmd, output_dir),
-        daemon=True
-    ).start()
+    try:
+        launch_job(request_uuid, request_name, cmd, output_dir)
+    except Exception as exc:
+        app.logger.exception("Failed to launch job for request %s", request_uuid)
+        update_request_db(request_uuid, overall_status="failed", finished_at=_DB_NOW,
+                          return_code=-1, stderr_text="Unable to start job: " + str(exc))
+        return jsonify({'ok': False, 'error': 'Request was saved but the job could not be started.'}), 500
     return jsonify({'ok': True, 'request_uuid': request_uuid, 'request_name': request_name})
 
 
