@@ -67,6 +67,7 @@ import logging
 import pymysql
 import subprocess
 import shlex
+import zipfile
 from pathlib import Path
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -256,7 +257,7 @@ def fetch_request_details(request_id):
                 SELECT r.id, r.client_name, r.request_type, r.request_name,
                        r.criteria_type, r.criteria_value, r.comp_type,
                        r.criteria_json, r.channel, r.output_dir,
-                       r.responder_match, r.responder_days, r.zip_radius,
+                       r.responder_match, r.responder_days, r.zip_radius, r.doordash_orange_email_only,
                        r.merge_source_request_id,
                        u.username,
                        source.request_name AS merge_source_request_name
@@ -1091,7 +1092,7 @@ def process_orange_zip(request_id, zip_staging_table, run_dir: Path):
         # ── STEP 6/7 ── Build the format requested by the CURRENT request ─
         # The DoorDash Orange FINAL export keeps email_address/account_name;
         # delivery is streamed so even a very large merged list stays bounded.
-        _step(log, 6, TOTAL_STEPS, "Streaming Orange ESP delivery and ZIP archive", channel_name)
+        _step(log, 6, TOTAL_STEPS, "Building Orange delivery ZIP archive", channel_name)
         output_file, final_file_path, record_count = _write_orange_delivery(
             combined_path, ctx, ctx["request_type"], log
         )
@@ -1157,7 +1158,10 @@ def _build_common_context(request_id, channel_name, run_dir):
     channel = str(channel_name).upper()
     path_date = ctx["path_date"]
     extension = Path(ctx["output_file"]).suffix or ".csv"
-    ctx["output_file"] = f"{client_name}_{criteria_type}_{request_type}_{channel}_{path_date}{extension}"
+    if request_type.lower() == "doordash":
+        ctx["output_file"] = f"{client_name}_{criteria_type}_{channel}_{path_date}{extension}"
+    else:
+        ctx["output_file"] = f"{client_name}_{criteria_type}_{request_type}_{channel}_{path_date}{extension}"
     _REQUEST_TYPE_BY_FINAL_DIR[str(ctx["final_files_dir"])] = request_type
     return ctx
 
@@ -1594,7 +1598,9 @@ def _write_orange_delivery(raw_file, context, request_type, log):
                email_column=email_column, account_column=account_column,
                request_type=request_type)
 
-        if str(request_type).lower() == "suppression":
+        doordash_email_only = (str(request_type).lower() == "doordash" and
+                               bool(context.get("request_data", {}).get("doordash_orange_email_only")))
+        if str(request_type).lower() == "suppression" or doordash_email_only:
             final_file = final_dir / context["output_file"]
             unsorted = context["channel_tmp"] / "orange_suppression_emails.tmp"
             sorted_emails = context["channel_tmp"] / "orange_suppression_unique.tmp"
@@ -1614,9 +1620,21 @@ def _write_orange_delivery(raw_file, context, request_type, log):
                         destination.write(email)
                         record_count += 1
             _verify_local_file(log, "Orange suppression delivery", final_file)
-            _trace(log, "Orange suppression delivery created",
+            _trace(log, "Orange email-only delivery created",
                    filename=final_file.name, row_count=record_count,
                    dedupe="external sort by email", source_header="email|accountname")
+            if doordash_email_only:
+                archive_file = final_file.with_suffix(".zip")
+                with zipfile.ZipFile(str(archive_file), "w", zipfile.ZIP_DEFLATED,
+                                     allowZip64=True) as archive:
+                    archive.write(str(final_file), arcname=final_file.name)
+                with zipfile.ZipFile(str(archive_file), "r") as archive:
+                    member = archive.getinfo(final_file.name)
+                    if len(archive.infolist()) != 1 or member.file_size != final_file.stat().st_size:
+                        raise RuntimeError("Orange email archive does not match its source CSV.")
+                _verify_local_file(log, "Orange email ZIP delivery", archive_file)
+                final_file.unlink()
+                return archive_file.name, archive_file, record_count
             return final_file.name, final_file, record_count
 
         esp_dir = context["channel_tmp"] / "ORANGE_ESP"

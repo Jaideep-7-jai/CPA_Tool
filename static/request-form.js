@@ -62,6 +62,8 @@ document.addEventListener('DOMContentLoaded', () => {
   const zipRadiusFields = document.getElementById('zipRadiusFields');
   const zipRadiusEl = document.getElementById('zip_radius');
   const zipRadiusValueEl = document.getElementById('zip_radius_value');
+  const doordashOrangeGroup = document.getElementById('doordashOrangeGroup');
+  const doordashOrangeEmailOnly = document.getElementById('doordash_orange_email_only');
   const criteriaRows = [];
 
   function syncResponderDaysValue() {
@@ -362,6 +364,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function updateChannelChoices() {
     const isDoordash = requestTypeEl.value === 'Doordash';
+    doordashOrangeGroup.classList.toggle('hidden', !isDoordash);
+    doordashOrangeEmailOnly.disabled = !isDoordash;
 
     // Apptness is an available channel only for Doordash requests.
     apptnessLabel.classList.toggle('hidden', !isDoordash);

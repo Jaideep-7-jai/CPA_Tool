@@ -12,6 +12,7 @@ import tempfile
 import types
 import unittest
 import uuid
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -33,6 +34,43 @@ LOG = logging.getLogger(__name__)
 
 
 class WorkflowRegressions(unittest.TestCase):
+    def test_doordash_orange_choice_is_persisted_and_loaded(self):
+        source = ast.parse(Path("app.py").read_text())
+        node = next(n for n in source.body
+                    if isinstance(n, ast.FunctionDef) and n.name == "insert_request")
+        calls = []
+        class Cursor:
+            lastrowid = 5
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def execute(self, sql, values):
+                calls.append((sql, values))
+        connection = types.SimpleNamespace(cursor=lambda *a: Cursor(), close=lambda: None)
+        statuses = {name + "_STATUS": "Pending" for name in
+                    ("GREEN", "BLUE", "ARCAMAX", "ORANGE", "APPTNESS")}
+        scope = {"get_db": lambda: connection, "_resolve_channel_statuses": lambda c: statuses}
+        exec(compile(ast.Module(body=[node], type_ignores=[]), "app.py", "exec"), scope)
+        record = {"request_uuid": "u", "request_name": "r", "request_type": "Doordash",
+                  "client_name": "client", "created_by": 1, "criteria_type": "zips",
+                  "comp_type": "include", "channel": "ALL", "output_dir": "out",
+                  "overall_status": "inprogress", "doordash_orange_email_only": True}
+        self.assertEqual(scope["insert_request"](record), 5)
+        sql, values = calls[0]
+        columns = sql.split("INSERT INTO requests (")[1].split(") VALUES")[0].split(",")
+        columns = [column.strip() for column in columns]
+        self.assertEqual(sql.count("%s"), len(values))
+        self.assertEqual(values[columns.index("doordash_orange_email_only")], 1)
+        class ReadCursor(Cursor):
+            def fetchone(self):
+                return {"doordash_orange_email_only": 1}
+        connection.cursor = lambda *a: ReadCursor()
+        with patch.object(processor, "get_db_with_retry", return_value=connection), \
+             patch.object(processor.pymysql, "cursors", types.SimpleNamespace(DictCursor=object), create=True):
+            self.assertEqual(processor.fetch_request_details(5)["doordash_orange_email_only"], 1)
+        self.assertIn("r.doordash_orange_email_only", calls[-1][0])
+
     def test_doordash_submit_validates_and_stores_entered_client(self):
         source = ast.parse(Path("app.py").read_text())
         node = next(n for n in source.body
@@ -50,7 +88,8 @@ class WorkflowRegressions(unittest.TestCase):
             taken = []
             scope = {
                 "request": types.SimpleNamespace(form=Form(request_name="Request_1",
-                    request_type="Doordash", client_name="My_Client", channel="ALL"),
+                    request_type="Doordash", client_name="My_Client", channel="ALL",
+                    doordash_orange_email_only="1"),
                     files={"zip_file": Upload()}),
                 "jsonify": lambda value: value, "re": re, "json": json, "uuid": uuid,
                 "Path": Path, "UPLOAD_DIR": Path(tmp), "BASE_DIR": Path(tmp),
@@ -65,6 +104,10 @@ class WorkflowRegressions(unittest.TestCase):
             self.assertTrue(scope["submit_request"]()["ok"])
             self.assertEqual(taken, ["My_Client"])
             self.assertEqual(saved[0]["client_name"], "My_Client")
+            self.assertTrue(saved[0]["doordash_orange_email_only"])
+            scope["request"].form.pop("doordash_orange_email_only")
+            self.assertTrue(scope["submit_request"]()["ok"])
+            self.assertFalse(saved[-1]["doordash_orange_email_only"])
             scope["is_client_name_taken_today"] = lambda name: True
             response, status = scope["submit_request"]()
             self.assertEqual(status, 400)
@@ -87,7 +130,7 @@ class WorkflowRegressions(unittest.TestCase):
             root = Path(tmp)
             with patch.object(processor, "fetch_request_details", return_value=request):
                 context = processor._build_common_context(1, "ORANGE", root)
-            self.assertTrue(context["output_file"].startswith("My_Client_Zips_Doordash_ORANGE_"))
+            self.assertTrue(context["output_file"].startswith("My_Client_Zips_ORANGE_"))
             with patch.object(doordash, "fetch_request_details", return_value=request), \
                  patch.object(doordash, "run_command"), \
                  patch.object(doordash, "_download_and_combine", side_effect=download), \
@@ -95,12 +138,39 @@ class WorkflowRegressions(unittest.TestCase):
                  patch.object(doordash, "_post_to_ftp", return_value="ftp/path"):
                 outputs = doordash._create_combined_outputs(1, root, "20261202", results, LOG)
             self.assertEqual([item["file"] for item in outputs], [
-                "My_Client_Zips_Doordash_EMAIL_20261202.zip",
-                "My_Client_Zips_Doordash_MD5HASH_20261202.zip"])
+                "My_Client_Zips_EMAIL_20261202.zip",
+                "My_Client_Zips_MD5HASH_20261202.zip"])
             for item in outputs:
-                import zipfile
                 with zipfile.ZipFile(item["final_file_path"]) as archive:
                     self.assertEqual(archive.namelist(), [item["file"][:-4] + ".csv"])
+
+    def test_doordash_orange_email_or_esp_delivery(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            raw = root / "raw.csv"
+            raw.write_text("email|accountname\na@example.com|ESP1\n"
+                           "a@example.com|ESP2\nb@example.com|ESP1\n")
+            context = {"final_files_dir": root / "final", "channel_tmp": root,
+                       "output_file": "Doordash_Yes_Zips_ORANGE_20261203.csv",
+                       "request_data": {"doordash_orange_email_only": True}}
+            context["final_files_dir"].mkdir()
+            name, path, count = processor._write_orange_delivery(raw, context, "Doordash", LOG)
+            self.assertEqual(name, "Doordash_Yes_Zips_ORANGE_20261203.zip")
+            self.assertEqual(count, 2)
+            with zipfile.ZipFile(path) as archive:
+                self.assertEqual(archive.namelist(), ["Doordash_Yes_Zips_ORANGE_20261203.csv"])
+                self.assertEqual(archive.read(archive.namelist()[0]).decode(),
+                                 "email\na@example.com\nb@example.com\n")
+            path.unlink()
+            context["request_data"]["doordash_orange_email_only"] = False
+            name, path, count = processor._write_orange_delivery(raw, context, "Doordash", LOG)
+            self.assertEqual(name, "Doordash_Yes_Zips_ORANGE_20261203.zip")
+            self.assertEqual(count, 3)
+            with zipfile.ZipFile(path) as archive:
+                csv_members = sorted(n for n in archive.namelist() if n.endswith(".csv"))
+                self.assertEqual(csv_members, ["ORANGE_ESP/ESP1_ORANGE_DATA.csv",
+                                               "ORANGE_ESP/ESP2_ORANGE_DATA.csv"])
+                self.assertTrue(all(archive.read(n).startswith(b"email\n") for n in csv_members))
 
     def test_notifications_use_only_configured_cpa_and_tech_lists(self):
         with patch.object(utils, "CPAUSER_EMAIL", ["cpa@example.com"]):

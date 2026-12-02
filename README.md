@@ -60,6 +60,14 @@ For a non-DoorDash request the processor:
 
 DoorDash posts ZIP archives only for the combined email and MD5 outputs and
 Orange. The generated CSV data remains available in S3 for later merges.
+The client name is included in each delivery name, for example
+`Doordash_Yes_Zips_EMAIL_20261203.zip`, `Doordash_Yes_Zips_MD5HASH_20261203.zip`,
+and `Doordash_Yes_Zips_ORANGE_20261203.zip`. For Orange, select **email-only**
+to receive one deduplicated CSV with an `email` header inside the ZIP; leave
+it unchecked to receive the existing separate ESP files. The selection is
+stored with the request; existing requests default to ESP files.
+The app's startup migration adds `doordash_orange_email_only` to `requests`;
+installations that do not run `init_db()` must apply that migration separately.
 
 Every major action is logged in the request's `logs/` directory.
 
