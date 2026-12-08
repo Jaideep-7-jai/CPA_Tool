@@ -78,6 +78,12 @@
                   <span class="request-run-metadata-label">Merged Previous Output:</span>
                   <span class="request-run-metadata-value">{% if r.merge_source_request_id %}Yes &mdash; {{ r.merge_source_request_name or 'Previous request' }} (ID: {{ r.merge_source_request_id }}){% else %}No{% endif %}</span>
                 </div>
+                {% if r.request_type == 'Doordash' %}
+                <div class="request-run-metadata-item">
+                  <span class="request-run-metadata-label">Orange Output:</span>
+                  <span class="request-run-metadata-value">{% if r.doordash_orange_email_only is none %}Unknown{% elif r.doordash_orange_email_only %}Email only{% else %}ESP-wise{% endif %}</span>
+                </div>
+                {% endif %}
               </div>
               <div class="channel-status-list">
               {% if r.request_type == 'Doordash' %}
@@ -188,3 +194,4 @@ function filterRows() { let visible = 0; document.querySelectorAll('.request-sum
 [search, typeF, critF, statF, channelF].forEach(item => item.addEventListener('input', filterRows)); filterRows();
 </script>
 {% endblock %}
+

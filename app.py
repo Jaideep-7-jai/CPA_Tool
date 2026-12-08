@@ -609,7 +609,7 @@ def fetch_all_requests(limit=200, username=None):
                     r.criteria_json, r.responder_match, r.responder_days,
                     r.merge_source_request_id,
                     merge_source.request_name AS merge_source_request_name,
-                    r.zip_radius
+                    r.zip_radius, r.doordash_orange_email_only
                 FROM requests r
                 JOIN users u ON u.id = r.created_by
                 LEFT JOIN requests merge_source ON merge_source.id = r.merge_source_request_id
@@ -674,6 +674,7 @@ def fetch_all_requests(limit=200, username=None):
                     "merge_source_request_id": row[57],
                     "merge_source_request_name": row[58] or "",
                     "zip_radius": row[59],
+                    "doordash_orange_email_only": (None if row[60] is None else bool(row[60])),
                 })
             return results
     finally:

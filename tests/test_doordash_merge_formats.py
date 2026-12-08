@@ -37,6 +37,27 @@ class Connection:
 
 
 class DoorDashMergeFormatTests(unittest.TestCase):
+    def test_request_list_returns_stored_orange_format(self):
+        for stored, expected in ((1, True), (0, False), (None, None)):
+            with self.subTest(stored=stored):
+                row = [None] * 61
+                row[2], row[4], row[59], row[60] = 'Doordash', 'zips', 10, stored
+                class ListCursor:
+                    def __enter__(self): return self
+                    def __exit__(self, *args): return False
+                    def execute(self, sql, params):
+                        self.sql = sql
+                    def fetchall(self): return [row]
+                cursor = ListCursor()
+                connection = types.SimpleNamespace(cursor=lambda: cursor, close=lambda: None)
+                scope = {'get_db': lambda: connection,
+                         '_request_scope': lambda username: ('', []),
+                         '_criteria_display': lambda *args: ('-', '-')}
+                result = load_function('fetch_all_requests', scope)()
+                self.assertIn('r.doordash_orange_email_only', cursor.sql)
+                self.assertIs(result[0]['doordash_orange_email_only'], expected)
+                self.assertEqual(result[0]['zip_radius'], 10)
+
     def test_ui_validation_requires_matching_format_both_directions(self):
         for previous, selected in [(0, 0), (1, 1), (0, 1), (1, 0)]:
             with self.subTest(previous=previous, selected=selected):
