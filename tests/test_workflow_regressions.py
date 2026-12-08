@@ -35,6 +35,18 @@ LOG = logging.getLogger(__name__)
 
 
 class WorkflowRegressions(unittest.TestCase):
+    def test_doordash_legacy_complete_orange_loads_third_column_as_account(self):
+        scripts = []
+        def capture(command, **kwargs):
+            scripts.append(Path(command[command.index('-f') + 1]).read_text())
+            return ''
+        with patch.object(merge, 'run_command', side_effect=capture):
+            merge._snowflake_merge('s3://test/ORANGE_COMPLETE', 's3://test/ORANGE_FINAL',
+                                   's3://test/merged', 'ORANGE', 214, LOG,
+                                   previous_doordash_orange_complete=True)
+        self.assertIn('SELECT $1::VARCHAR, $3::VARCHAR, 1 FROM @CPA_MERGE_PREVIOUS_', scripts[0])
+        self.assertIn('SELECT $1::VARCHAR, $2::VARCHAR, 2 FROM @CPA_MERGE_CURRENT_', scripts[0])
+
     def test_doordash_orange_choice_is_persisted_and_loaded(self):
         source = ast.parse(Path("app.py").read_text())
         node = next(n for n in source.body
@@ -617,3 +629,4 @@ class WorkflowRegressions(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
