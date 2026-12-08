@@ -35,6 +35,24 @@ LOG = logging.getLogger(__name__)
 
 
 class WorkflowRegressions(unittest.TestCase):
+    def test_doordash_merge_skips_blank_rows_and_requires_valid_data(self):
+        scripts = {}
+        def capture(command, **kwargs):
+            scripts[channel] = Path(command[command.index('-f') + 1]).read_text()
+            return ''
+        with patch.object(merge, 'run_command', side_effect=capture):
+            for channel in ('ORANGE', 'DOORDASH_EMAIL'):
+                merge._snowflake_merge('s3://test/previous', 's3://test/current',
+                                       's3://test/merged', channel, 214, LOG,
+                                       skip_blank_rows=True)
+        for sql in scripts.values():
+            self.assertIn('skipped_blank_rows', sql)
+            self.assertIn('COUNT_IF(NOT (', sql)
+            self.assertIn('No valid rows in FINAL merge source', sql)
+            self.assertIn("WHERE NULLIF(TRIM(email), '') IS NOT NULL", sql)
+        self.assertIn("NULLIF(TRIM(account_name), '') IS NULL", scripts['ORANGE'])
+        self.assertNotIn('account_name', scripts['DOORDASH_EMAIL'])
+
     def test_doordash_legacy_complete_orange_loads_third_column_as_account(self):
         scripts = []
         def capture(command, **kwargs):

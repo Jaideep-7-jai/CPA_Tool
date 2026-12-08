@@ -232,7 +232,7 @@ def _row_count(file_path, log=None):
 
 
 def _snowflake_merge(previous_s3, current_s3, merged_s3, channel, request_id, log,
-                     previous_doordash_orange_complete=False):
+                     previous_doordash_orange_complete=False, skip_blank_rows=False):
     """Merge FINAL exports with only the columns present in that artifact."""
     os.environ["SNOWSQL_PRIVATE_KEY_PASSPHRASE"] = SNOWSQL_PASSPHRASE
     if channel not in _CHANNELS and channel not in ("DOORDASH_EMAIL", "DOORDASH_MD5HASH"):
@@ -265,6 +265,20 @@ def _snowflake_merge(previous_s3, current_s3, merged_s3, channel, request_id, lo
                    "NULL_IF=() EMPTY_FIELD_AS_NULL=FALSE)")
     unload_format = ("FILE_FORMAT=(TYPE=CSV COMPRESSION=GZIP FIELD_DELIMITER='|' "
                      "FIELD_OPTIONALLY_ENCLOSED_BY='\"' NULL_IF=() EMPTY_FIELD_AS_NULL=FALSE)")
+    invalid = "NULLIF(TRIM(email), '') IS NULL"
+    if orange:
+        invalid += " OR NULLIF(TRIM(account_name), '') IS NULL"
+    if skip_blank_rows:
+        validation = ("SELECT source_order, COUNT(*) AS total_rows, "
+                      "COALESCE(COUNT_IF({invalid}), 0) AS skipped_blank_rows "
+                      "FROM {table} GROUP BY source_order ORDER BY source_order;\n"
+                      "SELECT TO_NUMBER(IFF(COALESCE(COUNT_IF(NOT ({invalid})), 0) > 0, "
+                      "'0', 'No valid rows in FINAL merge source')) FROM {table};").format(
+                          invalid=invalid, table=merge_table)
+    else:
+        validation = ("SELECT TO_NUMBER(IFF(COUNT(*) > 0 AND COALESCE(COUNT_IF("
+                      "{invalid}), 0) = 0, '0', 'Invalid or empty FINAL merge source')) "
+                      "FROM {table};").format(invalid=invalid, table=merge_table)
     sql_script = """
 CREATE OR REPLACE TEMPORARY STAGE {previous_stage} URL='{previous_url}' {credentials};
 CREATE OR REPLACE TEMPORARY STAGE {current_stage} URL='{current_url}' {credentials};
@@ -275,10 +289,7 @@ FROM (SELECT {previous_values}, 1 FROM @{previous_stage})
 COPY INTO {merge_table} ({columns})
 FROM (SELECT {values}, 2 FROM @{current_stage})
 {load_format} ON_ERROR='ABORT_STATEMENT';
-SELECT TO_NUMBER(IFF(COUNT(*) > 0 AND COALESCE(COUNT_IF(
-    NULLIF(TRIM(email), '') IS NULL {account_missing}
-  ), 0) = 0, '0', 'Invalid or empty FINAL merge source'))
-FROM {merge_table};
+{validation}
 COPY INTO '{merged_url}'
 FROM (SELECT {projection} FROM {merge_table}
       WHERE NULLIF(TRIM(email), '') IS NOT NULL
@@ -296,10 +307,10 @@ HEADER=TRUE OVERWRITE=TRUE MAX_FILE_SIZE=490000000;
         credentials=credentials, merge_table=merge_table,
         table_columns=table_columns, columns=columns, values=values,
         previous_values=previous_values,
+        validation=validation,
         load_format=load_format, unload_format=unload_format,
         projection=projection, partition=partition,
         account_guard="AND NULLIF(TRIM(account_name), '') IS NOT NULL" if orange else "",
-        account_missing="OR NULLIF(TRIM(account_name), '') IS NULL" if orange else "",
     )
     _trace(log, "Snowflake merge plan", request_id=request_id, channel=channel,
            previous_s3=previous_s3, current_s3=current_s3, merged_s3=merged_s3,
@@ -454,7 +465,7 @@ def _merged_s3_path(current_s3_prefix, current_file):
 
 def _merge_to_current_file(previous_s3, current_s3_prefix, current_file,
                            channel, request_id, work_dir, log,
-                           previous_doordash_orange_complete=False):
+                           previous_doordash_orange_complete=False, skip_blank_rows=False):
     merged_s3 = _merged_s3_path(current_s3_prefix, current_file)
     _trace(log, "merge execution starting", request_id=request_id, channel=channel,
            previous_s3=_s3_prefix(previous_s3), current_s3=_s3_prefix(current_s3_prefix),
@@ -462,6 +473,7 @@ def _merge_to_current_file(previous_s3, current_s3_prefix, current_file,
     _snowflake_merge(
         previous_s3, current_s3_prefix, merged_s3, channel, request_id, log,
         previous_doordash_orange_complete=previous_doordash_orange_complete,
+        skip_blank_rows=skip_blank_rows,
     )
     count = _download_merged_export(
         merged_s3, current_file, channel, work_dir, log,
@@ -537,6 +549,7 @@ def merge_current_file(request_id, previous_request_id, channel, current_file,
     count, merged_s3 = _merge_to_current_file(
         previous_s3, current_s3_prefix, current_file, channel,
         request_id, work_dir, log, previous_doordash_orange_complete=legacy_complete,
+        skip_blank_rows=(str(request_type).lower() == 'doordash'),
     )
     from REQUEST_PROCESSOR.request_processor import update_channel_storage
     update_channel_storage(request_id, channel, merged_s3, count, log)
@@ -582,6 +595,7 @@ def merge_doordash_file(request_id, previous_request_id, artifact, current_file,
     count, merged_s3 = _merge_to_current_file(
         previous_s3, current_s3_prefix, current_file,
         "DOORDASH_{0}".format(artifact), request_id, work_dir, log,
+        skip_blank_rows=(artifact == 'EMAIL'),
     )
     _set_doordash_storage(request_id, artifact, merged_s3, "MERGED", log)
     _trace(log, "DoorDash artifact merge finalized", request_id=request_id,
