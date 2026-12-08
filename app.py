@@ -1220,7 +1220,7 @@ def api_check_merge_source():
     try:
         with conn.cursor() as cur:
             cur.execute(
-                "SELECT request_type FROM requests "
+                "SELECT request_type, doordash_orange_email_only FROM requests "
                 "WHERE request_name=%s AND overall_status='completed'",
                 (source_name,),
             )
@@ -1240,6 +1240,13 @@ def api_check_merge_source():
             'available': False,
             'message': 'Previous merged request type should be {0}.'.format(current_type)
         })
+
+    if current_type == 'Doordash':
+        selected = request.args.get('doordash_orange_email_only', '0') == '1'
+        if bool(previous[1]) != selected:
+            previous_format = 'email-only' if previous[1] else 'ESP-wise'
+            return jsonify({'available': False, 'message':
+                'Previous DoorDash request uses {0} Orange output. Select the same output format to merge.'.format(previous_format)})
 
     label = (
         'Eligible completed DoorDash request.'
@@ -1467,6 +1474,29 @@ def submit_request():
     else:
         criteria_value = None
 
+    merge_source_request_id = None
+    if merge_enabled:
+        if not merge_source_name:
+            return jsonify({'ok': False, 'error': 'Previous Request Name is required when Merge Previous Output is selected.'}), 400
+        conn = get_db()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT id, request_type, doordash_orange_email_only FROM requests WHERE request_name=%s AND overall_status='completed'",
+                    (merge_source_name,),
+                )
+                previous = cur.fetchone()
+                if not previous:
+                    return jsonify({'ok': False, 'error': 'Previous Request Name must be a completed request.'}), 400
+                if previous[1] != request_type:
+                    return jsonify({'ok': False, 'error': 'Previous merged request type should be {0}.'.format(request_type)}), 400
+                if request_type == 'Doordash' and bool(previous[2]) != doordash_orange_email_only:
+                    previous_format = 'email-only' if previous[2] else 'ESP-wise'
+                    return jsonify({'ok': False, 'error': 'Previous DoorDash request uses {0} Orange output. Select the same output format to merge.'.format(previous_format)}), 400
+                merge_source_request_id = previous[0]
+        finally:
+            conn.close()
+
     saved_zip = None
     if criteria_type == 'zips' or (criteria_items and any(item.get('type') == 'zips' for item in criteria_items)):
         if not zip_file_upload or not zip_file_upload.filename:
@@ -1477,26 +1507,6 @@ def submit_request():
         for item in criteria_items:
             if item.get('type') == 'zips':
                 item['file_path'] = str(saved_zip)
-
-    merge_source_request_id = None
-    if merge_enabled:
-        if not merge_source_name:
-            return jsonify({'ok': False, 'error': 'Previous Request Name is required when Merge Previous Output is selected.'}), 400
-        conn = get_db()
-        try:
-            with conn.cursor() as cur:
-                cur.execute(
-                    "SELECT id, request_type FROM requests WHERE request_name=%s AND overall_status='completed'",
-                    (merge_source_name,),
-                )
-                previous = cur.fetchone()
-                if not previous:
-                    return jsonify({'ok': False, 'error': 'Previous Request Name must be a completed request.'}), 400
-                if previous[1] != request_type:
-                    return jsonify({'ok': False, 'error': 'Previous merged request type should be {0}.'.format(request_type)}), 400
-                merge_source_request_id = previous[0]
-        finally:
-            conn.close()
 
     safe_name  = "".join(c if c.isalnum() or c in '-_' else '_' for c in request_name)
     output_dir = str(BASE_DIR / "output" / safe_name)
@@ -1583,3 +1593,4 @@ def health():
 if __name__ == '__main__':
     init_db()
     app.run(host='0.0.0.0', port=5000, debug=False, use_reloader=False)
+
