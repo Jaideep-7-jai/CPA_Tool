@@ -24,7 +24,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const row = document.createElement('div'); row.className = 'merge-source-row';
     const select = document.createElement('select'); select.required = true;
     select.setAttribute('aria-label', `Previous request ${sources.children.length + 1}`);
-    const remove = document.createElement('button'); remove.type = 'button'; remove.textContent = 'Remove';
+    const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'remove-criteria'; remove.setAttribute('aria-label', 'Remove previous request'); remove.title = 'Remove previous request'; remove.innerHTML = '<i class="bi bi-trash" aria-hidden="true"></i>';
     remove.addEventListener('click', () => { if (sources.children.length > 2) { row.remove(); refresh(); } });
     row.append(select, remove); sources.append(row); refresh();
   }
@@ -50,15 +50,17 @@ document.addEventListener('DOMContentLoaded', () => {
   });
   async function checkName(field, statusId, endpoint, version, currentVersion, setValid) {
     const status = document.getElementById(statusId), value = field.value.trim();
-    setValid(false); status.textContent = '';
+    setValid(false); status.textContent = ''; status.className = 'name-status'; field.classList.remove('error-input');
     if (!/^[A-Za-z0-9_]+$/.test(value)) return;
-    status.textContent = 'Checking…';
+    status.textContent = 'Checking…'; status.className = 'name-status checking';
     try {
       const parameter = endpoint === '/api/check-client-name' ? 'client_name' : 'name';
       const result = await (await fetch(`${endpoint}?${parameter}=${encodeURIComponent(value)}`)).json();
       if (version !== currentVersion()) return;
       setValid(!!result.available); status.textContent = result.available ? 'Available' : (result.error || 'Already used');
-    } catch (_) { if (version === currentVersion()) status.textContent = 'Check failed'; }
+      status.className = `name-status ${result.available ? 'available' : 'taken'}`;
+      field.classList.toggle('error-input', !result.available);
+    } catch (_) { if (version === currentVersion()) { status.textContent = 'Check failed'; status.className = 'name-status error'; } }
   }
   name.addEventListener('input', () => checkName(name, 'mergeOnlyNameStatus', '/api/check-name', ++namesVersion, () => namesVersion, v => {validName = v;}));
   client.addEventListener('input', () => checkName(client, 'mergeOnlyClientStatus', '/api/check-client-name', ++clientsVersion, () => clientsVersion, v => {validClient = v;}));
