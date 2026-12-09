@@ -232,7 +232,8 @@ def _row_count(file_path, log=None):
 
 
 def _snowflake_merge(previous_s3, current_s3, merged_s3, channel, request_id, log,
-                     previous_doordash_orange_complete=False, skip_blank_rows=False):
+                     previous_doordash_orange_complete=False, skip_blank_rows=False,
+                     current_doordash_orange_complete=False, require_each_source=False):
     """Merge FINAL exports with only the columns present in that artifact."""
     os.environ["SNOWSQL_PRIVATE_KEY_PASSPHRASE"] = SNOWSQL_PASSPHRASE
     if channel not in _CHANNELS and channel not in ("DOORDASH_EMAIL", "DOORDASH_MD5HASH"):
@@ -254,6 +255,8 @@ def _snowflake_merge(previous_s3, current_s3, merged_s3, channel, request_id, lo
     # merged Orange files use email|account_name. Never mistake ZIP for ESP.
     previous_values = ("$1::VARCHAR, $3::VARCHAR"
                        if orange and previous_doordash_orange_complete else values)
+    current_values = ("$1::VARCHAR, $3::VARCHAR"
+                      if orange and current_doordash_orange_complete else values)
     projection = ('email AS "email", account_name AS "accountname"' if orange else
                   ('email AS "md5hash"' if md5 else 'email AS "email"'))
     partition = ("LOWER(TRIM(email)), LOWER(TRIM(account_name))" if orange
@@ -279,6 +282,10 @@ def _snowflake_merge(previous_s3, current_s3, merged_s3, channel, request_id, lo
         validation = ("SELECT TO_NUMBER(IFF(COUNT(*) > 0 AND COALESCE(COUNT_IF("
                       "{invalid}), 0) = 0, '0', 'Invalid or empty FINAL merge source')) "
                       "FROM {table};").format(invalid=invalid, table=merge_table)
+    if require_each_source:
+        validation = ("SELECT TO_NUMBER(IFF(COALESCE(COUNT_IF(source_order = 1), 0) > 0 "
+                      "AND COALESCE(COUNT_IF(source_order = 2), 0) > 0, '0', "
+                      "'Missing or empty merge source')) FROM {table};\n").format(table=merge_table) + validation
     sql_script = """
 CREATE OR REPLACE TEMPORARY STAGE {previous_stage} URL='{previous_url}' {credentials};
 CREATE OR REPLACE TEMPORARY STAGE {current_stage} URL='{current_url}' {credentials};
@@ -287,7 +294,7 @@ COPY INTO {merge_table} ({columns})
 FROM (SELECT {previous_values}, 1 FROM @{previous_stage})
 {load_format} ON_ERROR='ABORT_STATEMENT';
 COPY INTO {merge_table} ({columns})
-FROM (SELECT {values}, 2 FROM @{current_stage})
+FROM (SELECT {current_values}, 2 FROM @{current_stage})
 {load_format} ON_ERROR='ABORT_STATEMENT';
 {validation}
 COPY INTO '{merged_url}'
@@ -307,6 +314,7 @@ HEADER=TRUE OVERWRITE=TRUE MAX_FILE_SIZE=490000000;
         credentials=credentials, merge_table=merge_table,
         table_columns=table_columns, columns=columns, values=values,
         previous_values=previous_values,
+        current_values=current_values,
         validation=validation,
         load_format=load_format, unload_format=unload_format,
         projection=projection, partition=partition,

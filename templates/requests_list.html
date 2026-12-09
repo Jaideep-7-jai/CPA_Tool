@@ -76,7 +76,7 @@
                 </div>
                 <div class="request-run-metadata-item">
                   <span class="request-run-metadata-label">Merged Previous Output:</span>
-                  <span class="request-run-metadata-value">{% if r.merge_source_request_id %}Yes &mdash; {{ r.merge_source_request_name or 'Previous request' }} (ID: {{ r.merge_source_request_id }}){% else %}No{% endif %}</span>
+                  <span class="request-run-metadata-value">{% if r.merge_only_sources %}Yes &mdash; {{ r.merge_only_sources|join(', ') }}{% elif r.merge_source_request_id %}Yes &mdash; {{ r.merge_source_request_name or 'Previous request' }} (ID: {{ r.merge_source_request_id }}){% else %}No{% endif %}</span>
                 </div>
                 {% if r.request_type == 'Doordash' %}
                 <div class="request-run-metadata-item">
