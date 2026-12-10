@@ -33,6 +33,10 @@ fails. FTP deliveries completed before a later artifact fails are not rolled bac
 Merge-only workflows skip blank email, MD5, and Orange account fields as
 applicable and log the skipped counts; a source with no loaded rows or a
 merge with no valid rows fails validation.
+Independent merge-only artifacts run in parallel with up to four workers;
+steps for each artifact remain ordered and use separate local workspaces.
+If one artifact fails, other in-progress artifacts finish, successful FTP
+deliveries remain in place, and the overall request is marked failed.
 
 The merge-only runner uses `doordash_orange_email_only` and
 `ORANGE_MERGE_SOURCE_FILEPATH` from the existing requests schema. When running

@@ -3,6 +3,7 @@
 import json
 import sys
 import uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
 
@@ -92,20 +93,29 @@ def process(request_id):
         S3_BASE.rstrip('/'), kind, path_date, request['request_name'], request_id, uuid.uuid4().hex)
     artifacts = (['DOORDASH_EMAIL', 'DOORDASH_MD5HASH', 'ORANGE'] if kind == 'Doordash'
                  else ['GREEN', 'BLUE', 'ARCAMAX', 'ORANGE'])
-    outputs = {}
+    tasks = {}
     for artifact in artifacts:
         paths = [str(path).rstrip('/') for row in rows if (path := _source_path(row, artifact))]
-        if not paths:
+        if paths:
+            tasks[artifact] = paths
+        else:
             log.info('No source output for %s; skipping.', artifact)
-            continue
+    if not tasks:
+        raise RuntimeError('No compatible source files are available for these requests.')
+
+    def process_artifact(artifact, paths):
+        # Each worker gets a private workspace: Orange creates temporary files
+        # with fixed names, so sharing a directory would corrupt concurrent jobs.
+        artifact_work = work / artifact
+        artifact_work.mkdir(parents=True, exist_ok=True)
         if artifact in ('GREEN', 'BLUE', 'ARCAMAX', 'ORANGE'):
             update_request_status(request_id, 'Merging', artifact + '_STATUS', log)
         try:
-            result = merge_artifact(paths, artifact, kind, request_id, base, work, log)
+            result = merge_artifact(paths, artifact, kind, request_id, base, artifact_work, log)
             s3_path, raw, count = result
             filename = '{0}_Merge_{1}_{2}.csv'.format(request['client_name'], artifact, path_date)
             if artifact == 'ORANGE':
-                context = {'final_files_dir': final, 'channel_tmp': work, 'output_file': filename,
+                context = {'final_files_dir': final, 'channel_tmp': artifact_work, 'output_file': filename,
                            'request_data': request}
                 filename, delivery, count = _write_orange_delivery(raw, context, kind, log)
             else:
@@ -127,16 +137,29 @@ def process(request_id):
                     update_orange_merge_source_storage(request_id, s3_path, log)
                 update_ftp_path(request_id, artifact, ftp, log, count)
                 update_request_status(request_id, 'Completed', artifact + '_STATUS', log)
-            outputs[artifact] = {'channel': artifact, 'file': filename, 'final_file_path': str(delivery),
-                                 'count': count, 'status': 'SUCCESS', 'ftp_path': ftp,
-                                 's3_path': s3_path, 'final_s3_path': s3_path, 'merge_mode': 'MERGED'}
+            return {'channel': artifact, 'file': filename, 'final_file_path': str(delivery),
+                    'count': count, 'status': 'SUCCESS', 'ftp_path': ftp,
+                    's3_path': s3_path, 'final_s3_path': s3_path, 'merge_mode': 'MERGED'}
         except Exception:
             if artifact in ('GREEN', 'BLUE', 'ARCAMAX', 'ORANGE'):
                 update_request_status(request_id, 'Failed', artifact + '_STATUS', log)
             log.exception('Merge-only delivery failed for %s', artifact)
             raise
-    if not outputs:
-        raise RuntimeError('No compatible source files are available for these requests.')
+    outputs, errors = {}, []
+    worker_count = min(4, len(tasks))
+    log.info('Merge-only parallel processing started: workers=%s artifacts=%s',
+             worker_count, ','.join(tasks))
+    with ThreadPoolExecutor(max_workers=worker_count) as executor:
+        futures = {executor.submit(process_artifact, artifact, paths): artifact
+                   for artifact, paths in tasks.items()}
+        for future in as_completed(futures):
+            artifact = futures[future]
+            try:
+                outputs[artifact] = future.result()
+            except Exception as exc:
+                errors.append('{}: {}'.format(artifact, exc))
+    if errors:
+        raise RuntimeError('Merge-only request failed for: ' + '; '.join(errors))
     send_success_email(request, outputs, root)
 
 

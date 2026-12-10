@@ -4,6 +4,7 @@ import logging
 import re
 import sys
 import tempfile
+import threading
 import types
 import unittest
 from pathlib import Path
@@ -148,6 +149,67 @@ class MergeOnlyTests(unittest.TestCase):
                     runner.process(10)
                 self.assertEqual(ftp.call_count, 3 if kind == 'Doordash' else 2)
                 self.assertTrue(email.called)
+
+    def test_independent_artifacts_run_concurrently_with_private_workspaces(self):
+        barrier = threading.Barrier(2, timeout=3)
+        workspaces = {}
+        with tempfile.TemporaryDirectory() as tmp:
+            request = {'id': 10, 'request_type':'Suppression', 'request_name':'new',
+                       'client_name':'client', 'criteria_type':'merge_only',
+                       'criteria_json':json.dumps({'merge_source_ids':[1,2]}),
+                       'output_dir':tmp}
+            rows = [{'id':n, 'request_type':'Suppression', 'overall_status':'completed',
+                     'GREEN_FILEPATH':'s3://source/green', 'BLUE_FILEPATH':'s3://source/blue'} for n in (1,2)]
+            def merge(paths, artifact, kind, request_id, base, work, log):
+                workspaces[artifact] = work
+                barrier.wait()
+                raw = work / (artifact + '.csv'); raw.write_text('email\na@example.com\n')
+                return base + '/' + artifact, raw, 1
+            with patch.object(runner, 'fetch_request_details', return_value=request), \
+                 patch.object(runner, '_source_rows', return_value=rows), \
+                 patch.object(runner, 'setup_processor_main_logging', return_value=logging.getLogger('test')), \
+                 patch.object(runner, 'merge_artifact', side_effect=merge), \
+                 patch.object(runner, '_post_to_ftp', return_value='ftp/path') as ftp, \
+                 patch.object(runner, 'update_channel_storage'), \
+                 patch.object(runner, 'update_request_status'), \
+                 patch.object(runner, 'update_ftp_path'), \
+                 patch.object(runner, '_set_merge_status'), \
+                 patch.object(runner, 'send_success_email') as success:
+                runner.process(10)
+            self.assertEqual(ftp.call_count, 2)
+            self.assertNotEqual(workspaces['GREEN'], workspaces['BLUE'])
+            self.assertEqual(set(success.call_args.args[1]), {'GREEN', 'BLUE'})
+
+    def test_parallel_failure_waits_for_other_artifact_and_no_success_mail(self):
+        barrier = threading.Barrier(2, timeout=3)
+        completed = []
+        with tempfile.TemporaryDirectory() as tmp:
+            request = {'id': 10, 'request_type':'Suppression', 'request_name':'new',
+                       'client_name':'client', 'criteria_type':'merge_only',
+                       'criteria_json':json.dumps({'merge_source_ids':[1,2]}), 'output_dir':tmp}
+            rows = [{'id':n, 'request_type':'Suppression', 'overall_status':'completed',
+                     'GREEN_FILEPATH':'s3://source/green', 'BLUE_FILEPATH':'s3://source/blue'} for n in (1,2)]
+            def merge(paths, artifact, kind, request_id, base, work, log):
+                barrier.wait()
+                if artifact == 'GREEN': raise RuntimeError('simulated error')
+                raw = work / (artifact + '.csv'); raw.write_text('email\na@example.com\n')
+                completed.append(artifact)
+                return base + '/' + artifact, raw, 1
+            with patch.object(runner, 'fetch_request_details', return_value=request), \
+                 patch.object(runner, '_source_rows', return_value=rows), \
+                 patch.object(runner, 'setup_processor_main_logging', return_value=logging.getLogger('test')), \
+                 patch.object(runner, 'merge_artifact', side_effect=merge), \
+                 patch.object(runner, '_post_to_ftp', return_value='ftp/path'), \
+                 patch.object(runner, 'update_channel_storage'), \
+                 patch.object(runner, 'update_request_status') as statuses, \
+                 patch.object(runner, 'update_ftp_path'), \
+                 patch.object(runner, '_set_merge_status'), \
+                 patch.object(runner, 'send_success_email') as success:
+                with self.assertRaisesRegex(RuntimeError, 'GREEN: simulated error'):
+                    runner.process(10)
+            self.assertEqual(completed, ['BLUE'])
+            statuses.assert_any_call(10, 'Failed', 'GREEN_STATUS', logging.getLogger('test'))
+            success.assert_not_called()
 
 
 if __name__ == '__main__': unittest.main()
