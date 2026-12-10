@@ -59,7 +59,9 @@ def merge_artifact(paths, artifact, request_type, request_id, base, work, log):
         _snowflake_merge(accumulator, current, destination, artifact, request_id, log,
                          previous_doordash_orange_complete=_legacy_orange(accumulator, request_type, artifact),
                          current_doordash_orange_complete=_legacy_orange(current, request_type, artifact),
-                         skip_blank_rows=request_type == 'Doordash' and artifact in ('ORANGE', 'DOORDASH_EMAIL'),
+                         # Merge-only requests skip blank required values for
+                         # every type, including email and MD5 artifacts.
+                         skip_blank_rows=True,
                          require_each_source=True)
         accumulator = destination
     destination_file = work / (artifact + '.csv')

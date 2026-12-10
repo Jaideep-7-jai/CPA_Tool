@@ -35,6 +35,23 @@ LOG = logging.getLogger(__name__)
 
 
 class WorkflowRegressions(unittest.TestCase):
+    def test_command_failure_preserves_stderr_when_stdout_is_large(self):
+        result = types.SimpleNamespace(returncode=5,
+            stderr="100038 (22018): Numeric value 'Invalid or empty FINAL merge source' is not recognized",
+            stdout='COPY output\n' + ('loaded rows\n' * 1000))
+        with patch.object(utils.subprocess, 'run', return_value=result):
+            with self.assertRaisesRegex(RuntimeError, '100038.*Invalid or empty'):
+                utils.run_command(['snowsql', '-c', 'datateam1', '-f', '/tmp/example.sql'])
+
+    def test_command_failure_preserves_error_from_stdout_and_redacts_secrets(self):
+        result = types.SimpleNamespace(returncode=5, stderr='',
+            stdout="100038 (22018): SQL error AWS_SECRET_KEY='private'\n" + ('loaded rows\n' * 1000))
+        with patch.object(utils.subprocess, 'run', return_value=result):
+            with self.assertRaises(RuntimeError) as exc:
+                utils.run_command(['snowsql', '-c', 'datateam1', '-f', '/tmp/example.sql'])
+        self.assertIn('100038', str(exc.exception))
+        self.assertNotIn('private', str(exc.exception))
+
     def test_doordash_merge_skips_blank_rows_and_requires_valid_data(self):
         scripts = {}
         def capture(command, **kwargs):

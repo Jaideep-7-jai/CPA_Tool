@@ -98,6 +98,19 @@ class MergeOnlyTests(unittest.TestCase):
         self.assertTrue(path.startswith('s3://bucket/new/'))
         self.assertEqual(count, 3)
 
+    def test_merge_only_skips_blanks_for_all_request_types_and_artifacts(self):
+        for kind, artifact in (('Suppression', 'GREEN'), ('Mailing', 'ORANGE'),
+                               ('Doordash', 'ORANGE'), ('Doordash', 'DOORDASH_EMAIL'),
+                               ('Doordash', 'DOORDASH_MD5HASH')):
+            with self.subTest(kind=kind, artifact=artifact), \
+                 patch.object(runner, '_snowflake_merge') as merge, \
+                 patch.object(runner, '_download_merged_export', return_value=1):
+                runner.merge_artifact(['s3://bucket/a', 's3://bucket/b'], artifact,
+                                      kind, 1, 's3://bucket/output', Path('/tmp'),
+                                      logging.getLogger('test'))
+                self.assertTrue(merge.call_args.kwargs['skip_blank_rows'])
+                self.assertTrue(merge.call_args.kwargs['require_each_source'])
+
     def test_merge_only_process_delivers_saved_outputs_for_each_type(self):
         for kind in ('Suppression', 'Mailing', 'Doordash'):
             with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp:

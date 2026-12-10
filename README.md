@@ -30,6 +30,9 @@ source requests remain unchanged. Original selections are stored in
 `criteria_json` with `criteria_type=merge_only` and shown in request details.
 Artifacts with no source output are skipped; a merge with no available outputs
 fails. FTP deliveries completed before a later artifact fails are not rolled back.
+Merge-only workflows skip blank email, MD5, and Orange account fields as
+applicable and log the skipped counts; a source with no loaded rows or a
+merge with no valid rows fails validation.
 
 The merge-only runner uses `doordash_orange_email_only` and
 `ORANGE_MERGE_SOURCE_FILEPATH` from the existing requests schema. When running
