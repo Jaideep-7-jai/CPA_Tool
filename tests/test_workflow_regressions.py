@@ -35,6 +35,53 @@ LOG = logging.getLogger(__name__)
 
 
 class WorkflowRegressions(unittest.TestCase):
+    def test_command_failure_preserves_stderr_when_stdout_is_large(self):
+        result = types.SimpleNamespace(returncode=5,
+            stderr="100038 (22018): Numeric value 'Invalid or empty FINAL merge source' is not recognized",
+            stdout='COPY output\n' + ('loaded rows\n' * 1000))
+        with patch.object(utils.subprocess, 'run', return_value=result):
+            with self.assertRaisesRegex(RuntimeError, '100038.*Invalid or empty'):
+                utils.run_command(['snowsql', '-c', 'datateam1', '-f', '/tmp/example.sql'])
+
+    def test_command_failure_preserves_error_from_stdout_and_redacts_secrets(self):
+        result = types.SimpleNamespace(returncode=5, stderr='',
+            stdout="100038 (22018): SQL error AWS_SECRET_KEY='private'\n" + ('loaded rows\n' * 1000))
+        with patch.object(utils.subprocess, 'run', return_value=result):
+            with self.assertRaises(RuntimeError) as exc:
+                utils.run_command(['snowsql', '-c', 'datateam1', '-f', '/tmp/example.sql'])
+        self.assertIn('100038', str(exc.exception))
+        self.assertNotIn('private', str(exc.exception))
+
+    def test_doordash_merge_skips_blank_rows_and_requires_valid_data(self):
+        scripts = {}
+        def capture(command, **kwargs):
+            scripts[channel] = Path(command[command.index('-f') + 1]).read_text()
+            return ''
+        with patch.object(merge, 'run_command', side_effect=capture):
+            for channel in ('ORANGE', 'DOORDASH_EMAIL'):
+                merge._snowflake_merge('s3://test/previous', 's3://test/current',
+                                       's3://test/merged', channel, 214, LOG,
+                                       skip_blank_rows=True)
+        for sql in scripts.values():
+            self.assertIn('skipped_blank_rows', sql)
+            self.assertIn('COUNT_IF(NOT (', sql)
+            self.assertIn('No valid rows in FINAL merge source', sql)
+            self.assertIn("WHERE NULLIF(TRIM(email), '') IS NOT NULL", sql)
+        self.assertIn("NULLIF(TRIM(account_name), '') IS NULL", scripts['ORANGE'])
+        self.assertNotIn('account_name', scripts['DOORDASH_EMAIL'])
+
+    def test_doordash_legacy_complete_orange_loads_third_column_as_account(self):
+        scripts = []
+        def capture(command, **kwargs):
+            scripts.append(Path(command[command.index('-f') + 1]).read_text())
+            return ''
+        with patch.object(merge, 'run_command', side_effect=capture):
+            merge._snowflake_merge('s3://test/ORANGE_COMPLETE', 's3://test/ORANGE_FINAL',
+                                   's3://test/merged', 'ORANGE', 214, LOG,
+                                   previous_doordash_orange_complete=True)
+        self.assertIn('SELECT $1::VARCHAR, $3::VARCHAR, 1 FROM @CPA_MERGE_PREVIOUS_', scripts[0])
+        self.assertIn('SELECT $1::VARCHAR, $2::VARCHAR, 2 FROM @CPA_MERGE_CURRENT_', scripts[0])
+
     def test_doordash_orange_choice_is_persisted_and_loaded(self):
         source = ast.parse(Path("app.py").read_text())
         node = next(n for n in source.body
@@ -617,3 +664,4 @@ class WorkflowRegressions(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

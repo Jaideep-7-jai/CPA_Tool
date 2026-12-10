@@ -100,11 +100,20 @@ def run_command(cmd, cwd=None, timeout=3600, stdout=None):
             # SnowSQL may print compilation errors to stdout, leaving stderr
             # empty even when exit_on_error=true. Include both streams so the
             # request's short failure message contains the real SQL reason.
-            failure_output = redact("\n".join(filter(None, (
-                result.stderr, result.stdout,
-            )))).strip()
+            stderr_text = redact(result.stderr or '').strip()
+            stdout_text = redact(result.stdout or '').strip()
+            # Keep stderr separately: a large successful COPY result on stdout
+            # must not push the actual SnowSQL failure out of the exception.
+            error_lines = [line for line in stdout_text.splitlines()
+                           if re.search(r'\b(?:error|failed|exception)\b|\b\d{6}\s*\([0-9A-Z]+\)',
+                                        line, flags=re.IGNORECASE)]
+            failure_output = '\n'.join(filter(None, (
+                stderr_text[-3000:],
+                '\n'.join(error_lines[-8:])[-2000:],
+                stdout_text[-1000:],
+            )))
             raise RuntimeError(
-                f"Failed (code {result.returncode}):\n{failure_output[-4000:]}"
+                f"Failed (code {result.returncode}):\n{failure_output}"
             )
 
         return result.stdout.strip() if result.stdout else ""
@@ -823,3 +832,4 @@ Available Output Details:
     if sent:
         _write_error_marker(run_dir, subject, reason)
     return sent
+

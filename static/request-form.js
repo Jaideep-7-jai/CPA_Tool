@@ -93,10 +93,12 @@ document.addEventListener('DOMContentLoaded', () => {
   // the result visible beside the Previous Request Name field.
   let mergeSourceCheckTimer = null;
   let mergeSourceIsValid = false;
+  let mergeSourceCheckVersion = 0;
   const mergeSourceDefaultHint =
     'Matching channel files are merged; the previous request remains unchanged.';
 
   function resetMergeSourceStatus() {
+    mergeSourceCheckVersion += 1;
     mergeSourceIsValid = false;
     mergeSourceStatusEl.textContent = '';
     mergeSourceStatusEl.className = 'name-status';
@@ -105,6 +107,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function checkMergeSource() {
+    const version = ++mergeSourceCheckVersion;
     const sourceName = mergeSourceNameEl.value.trim();
     const currentType = requestTypeEl.value;
     if (!mergeEnabledEl.checked || !sourceName) {
@@ -120,10 +123,12 @@ document.addEventListener('DOMContentLoaded', () => {
     const params = new URLSearchParams({
       name: sourceName,
       request_type: currentType,
+      doordash_orange_email_only: doordashOrangeEmailOnly.checked ? '1' : '0',
     });
     fetch(`/api/check-merge-source?${params.toString()}`)
       .then(response => response.json())
       .then(data => {
+        if (version !== mergeSourceCheckVersion) return;
         mergeSourceHintEl.textContent = data.message || mergeSourceDefaultHint;
         if (data.available) {
           mergeSourceStatusEl.textContent = '✅ Eligible';
@@ -138,6 +143,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
       })
       .catch(() => {
+        if (version !== mergeSourceCheckVersion) return;
         mergeSourceStatusEl.textContent = '⚠ Check failed';
         mergeSourceStatusEl.className = 'name-status error';
         mergeSourceNameEl.classList.add('error-input');
@@ -148,6 +154,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function scheduleMergeSourceCheck() {
     clearTimeout(mergeSourceCheckTimer);
+    mergeSourceCheckVersion += 1;
     mergeSourceIsValid = false;
     mergeSourceCheckTimer = setTimeout(checkMergeSource, 400);
   }
@@ -295,6 +302,9 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     });
     mergeSourceNameEl.addEventListener('input', scheduleMergeSourceCheck);
+    doordashOrangeEmailOnly.addEventListener('change', () => {
+      if (mergeEnabledEl.checked) scheduleMergeSourceCheck();
+    });
     responderMatchEl.addEventListener('change', () => {
       const enabled = responderMatchEl.checked;
       responderDaysFields.classList.toggle('hidden', !enabled);
@@ -690,3 +700,4 @@ document.addEventListener('DOMContentLoaded', () => {
   applyDoordashDefaults();
   updateCriteriaFields();
 });
+

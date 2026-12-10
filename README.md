@@ -20,6 +20,32 @@ The old `AGE_STATE`, `ZIPS`, and `MULTI_CRITERIA` runtime modules are retired.
 
 ## Request routing
 
+The New Request page also supports **Merge previous requests**. This workflow
+accepts two to four distinct completed requests of the same type, checks request
+name and daily client-name uniqueness, and merges saved outputs by artifact
+without running new criteria. DoorDash sources must share the same Orange
+delivery format. Available channel files are deduplicated using the existing
+Snowflake merge rules, written under a new S3 prefix, and delivered to FTP;
+source requests remain unchanged. Original selections are stored in
+`criteria_json` with `criteria_type=merge_only` and shown in request details.
+Artifacts with no source output are skipped; a merge with no available outputs
+fails. FTP deliveries completed before a later artifact fails are not rolled back.
+Merge-only workflows skip blank email, MD5, and Orange account fields as
+applicable and log the skipped counts; a source with no loaded rows or a
+merge with no valid rows fails validation.
+Independent merge-only artifacts run in parallel with up to four workers;
+steps for each artifact remain ordered and use separate local workspaces.
+If one artifact fails, other in-progress artifacts finish, successful FTP
+deliveries remain in place, and the overall request is marked failed.
+The run's `logs/` folder contains an overall `request_processor_*.log` and
+individual `<CHANNEL>_request_processor_*.log` files. DoorDash combined
+artifacts use `DOORDASH_EMAIL` and `DOORDASH_MD5HASH` as their log names.
+
+The merge-only runner uses `doordash_orange_email_only` and
+`ORANGE_MERGE_SOURCE_FILEPATH` from the existing requests schema. When running
+through Gunicorn, apply any missing schema migrations separately before rollout;
+Gunicorn imports the app and does not run the `__main__` migration block.
+
 1. The UI builds `criteria_json` from selected Age, State, ZIP, and/or Gender
    rows. A criterion can be selected once; matching uses OR logic. Gender
    accepts exactly one choice, Male or Female.
@@ -180,3 +206,4 @@ Run the portal with the site's supported Python version, for example:
 ```bash
 python3.6 app.py
 ```
+

@@ -1234,3 +1234,10 @@ button { cursor: pointer; border: none; background: none; font: inherit; }
   .channel-tags-inline { gap: 2px; }
   .value-truncated { max-width: 70px; }
 }
+
+.merge-workflow-selector {display:flex; gap:12px; margin: 0 0 20px;}
+.merge-workflow-selector button {flex:1; justify-content:center;}
+.merge-source-row {display:flex; align-items:center; gap:10px; margin:10px 0; padding:10px; border:1px solid rgba(37,99,235,.18); border-radius:var(--radius-sm); background:#f8fbff;}
+.merge-source-row select {flex:1; min-width:0;}
+.merge-source-row .remove-criteria {flex:0 0 32px;}
+.merge-source-row .remove-criteria:disabled {opacity:.4; cursor:not-allowed;}

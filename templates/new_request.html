@@ -17,6 +17,25 @@
       <div><span class="eyebrow">New workflow</span><h2>Create Request</h2><p>Complete the request details below. Required fields are validated before submission.</p></div>
       <div class="form-heading-icon"><i class="bi bi-send-plus"></i></div>
     </div>
+    <div class="merge-workflow-selector" role="group" aria-label="Request workflow">
+      <button type="button" id="modeNew" class="submit-button" aria-pressed="true">New request</button>
+      <button type="button" id="modeMerge" class="add-criteria-button" aria-pressed="false">Merge previous requests</button>
+    </div>
+    <form id="mergeOnlyForm" class="request-form hidden">
+      <div class="form-group">
+        <label for="merge_only_name"><i class="bi bi-tag-fill" style="color:var(--primary);margin-right:5px;"></i>Request Name</label>
+        <div class="input-with-status"><input type="text" id="merge_only_name" name="request_name" required pattern="[A-Za-z0-9_]+" title="Use letters, numbers and underscores only" placeholder="Enter a unique request name" autocomplete="off"><span id="mergeOnlyNameStatus" class="name-status" aria-live="polite"></span></div>
+        <small>Must be unique across all requests.</small>
+      </div>
+      <div class="form-group"><label for="merge_only_type"><i class="bi bi-layers-fill" style="color:var(--primary);margin-right:5px;"></i>Request Type</label><select id="merge_only_type" name="request_type" required><option value="">-- Select Type --</option><option value="Suppression">🛡️ Suppression</option><option value="Mailing">📧 Mailing</option><option value="Doordash">🚪 Doordash</option></select></div>
+      <div class="form-group">
+        <label for="merge_only_client"><i class="bi bi-building" style="color:var(--primary);margin-right:5px;"></i>Client Name</label>
+        <div class="input-with-status"><input type="text" id="merge_only_client" name="client_name" required pattern="[A-Za-z0-9_]+" title="Use letters, numbers and underscores only" placeholder="Enter client name" autocomplete="off"><span id="mergeOnlyClientStatus" class="name-status" aria-live="polite"></span></div>
+        <small>Must be unique for the current day.</small>
+      </div>
+      <div class="form-group"><label><i class="bi bi-files" style="color:var(--primary);margin-right:5px;"></i>Previous completed requests</label><small>Select two to four different completed requests of the selected type.</small><div id="mergeOnlySources"></div><button type="button" id="addMergeSource" class="add-criteria-button">+ Add another request</button></div>
+      <button type="submit" class="submit-button" style="width:100%;justify-content:center;">Merge requests</button><p id="mergeOnlyMessage" class="message" role="status"></p>
+    </form>
     <form id="requestForm" class="request-form" enctype="multipart/form-data">
 
       <!-- 1. Request Name -->
@@ -228,6 +247,7 @@
 
 {% block scripts %}
 <script src="{{ url_for('static', filename='request-form.js') }}?v=20260925-gender" defer></script>
+<script src="{{ url_for('static', filename='merge-only.js') }}?v=2" defer></script>
 <script>
 // Sync checkbox → visual "checked" class
 document.querySelectorAll('.channel-option').forEach(lbl => {
@@ -239,3 +259,4 @@ document.querySelectorAll('.channel-option').forEach(lbl => {
 });
 </script>
 {% endblock %}
+

@@ -609,7 +609,7 @@ def fetch_all_requests(limit=200, username=None):
                     r.criteria_json, r.responder_match, r.responder_days,
                     r.merge_source_request_id,
                     merge_source.request_name AS merge_source_request_name,
-                    r.zip_radius
+                    r.zip_radius, r.doordash_orange_email_only
                 FROM requests r
                 JOIN users u ON u.id = r.created_by
                 LEFT JOIN requests merge_source ON merge_source.id = r.merge_source_request_id
@@ -619,6 +619,14 @@ def fetch_all_requests(limit=200, username=None):
             rows = cur.fetchall()
             results = []
             for row in rows:
+                merge_only_names = []
+                if row[4] == 'merge_only':
+                    try:
+                        metadata = json.loads(row[54] or '{}')
+                        if isinstance(metadata, dict) and isinstance(metadata.get('merge_source_names'), list):
+                            merge_only_names = [str(n) for n in metadata['merge_source_names']]
+                    except (TypeError, ValueError):
+                        pass
                 criteria_value_display, comp_type_display = _criteria_display(
                     row[4], row[7], row[5], row[54]
                 )
@@ -674,6 +682,8 @@ def fetch_all_requests(limit=200, username=None):
                     "merge_source_request_id": row[57],
                     "merge_source_request_name": row[58] or "",
                     "zip_radius": row[59],
+                    "doordash_orange_email_only": (None if row[60] is None else bool(row[60])),
+                    "merge_only_sources": merge_only_names,
                 })
             return results
     finally:
@@ -1220,7 +1230,7 @@ def api_check_merge_source():
     try:
         with conn.cursor() as cur:
             cur.execute(
-                "SELECT request_type FROM requests "
+                "SELECT request_type, doordash_orange_email_only FROM requests "
                 "WHERE request_name=%s AND overall_status='completed'",
                 (source_name,),
             )
@@ -1241,6 +1251,13 @@ def api_check_merge_source():
             'message': 'Previous merged request type should be {0}.'.format(current_type)
         })
 
+    if current_type == 'Doordash':
+        selected = request.args.get('doordash_orange_email_only', '0') == '1'
+        if bool(previous[1]) != selected:
+            previous_format = 'email-only' if previous[1] else 'ESP-wise'
+            return jsonify({'available': False, 'message':
+                'Previous DoorDash request uses {0} Orange output. Select the same output format to merge.'.format(previous_format)})
+
     label = (
         'Eligible completed DoorDash request.'
         if current_type == 'Doordash'
@@ -1254,6 +1271,115 @@ def api_check_merge_source():
 @login_required
 def api_requests():
     return jsonify({'items': fetch_all_requests(username=session.get('username'))})
+
+
+def _merge_only_sources(names, request_type, username):
+    """Resolve visible, completed sources in the exact user-selected order."""
+    if not isinstance(names, list) or not 2 <= len(names) <= 4:
+        raise ValueError('Select between two and four previous requests.')
+    if any(not isinstance(n, str) or not n.strip() for n in names):
+        raise ValueError('Select a previous request for each entry.')
+    names = [n.strip() for n in names]
+    if len({n.casefold() for n in names}) != len(names):
+        raise ValueError('Select a different previous request in each entry.')
+    if request_type not in {'Suppression', 'Mailing', 'Doordash'}:
+        raise ValueError('Select a valid request type.')
+    scope, params = _request_scope(username)
+    visibility = (' AND ' + scope[6:]) if scope else ''
+    conn = get_db()
+    try:
+        with conn.cursor() as cur:
+            records = []
+            for name in names:
+                cur.execute('SELECT r.id, r.request_name, r.request_type, r.overall_status, '
+                            'r.channel, r.doordash_orange_email_only FROM requests r '
+                            'JOIN users u ON u.id=r.created_by WHERE r.request_name=%s' + visibility,
+                            tuple([name] + params))
+                row = cur.fetchone()
+                if not row or row[3] != 'completed':
+                    raise ValueError('Previous request "{0}" is not an accessible completed request.'.format(name))
+                if row[2] != request_type:
+                    raise ValueError('Previous request "{0}" must have type {1}.'.format(name, request_type))
+                records.append(row)
+            if request_type == 'Doordash' and len({bool(row[5]) for row in records}) != 1:
+                raise ValueError('DoorDash source requests must all use the same Orange output format.')
+            return records
+    finally:
+        conn.close()
+
+
+@app.route('/api/merge-only-sources')
+@login_required
+def api_merge_only_sources():
+    request_type = request.args.get('request_type', '')
+    if request_type not in {'Suppression', 'Mailing', 'Doordash'}:
+        return jsonify({'items': []})
+    scope, params = _request_scope(session.get('username'))
+    visibility = (' AND ' + scope[6:]) if scope else ''
+    conn = get_db()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT r.request_name, r.doordash_orange_email_only FROM requests r "
+                        "JOIN users u ON u.id=r.created_by WHERE r.request_type=%s "
+                        "AND r.overall_status='completed'" + visibility + " ORDER BY r.id DESC LIMIT 500",
+                        tuple([request_type] + params))
+            return jsonify({'items': [{'name': row[0], 'email_only': bool(row[1])} for row in cur.fetchall()]})
+    finally:
+        conn.close()
+
+
+@app.route('/api/submit-merge-only', methods=['POST'])
+@login_required
+def submit_merge_only():
+    data = request.get_json(silent=True) or {}
+    name = str(data.get('request_name') or '').strip()
+    client = str(data.get('client_name') or '').strip()
+    request_type = str(data.get('request_type') or '').strip()
+    if not re.fullmatch(r'[A-Za-z0-9_]+', name):
+        return jsonify({'ok': False, 'error': 'Enter a valid request name: letters, numbers and underscores only.'}), 400
+    if is_request_name_taken(name):
+        return jsonify({'ok': False, 'error': 'Request name is already taken.'}), 400
+    if not re.fullmatch(r'[A-Za-z0-9_]+', client):
+        return jsonify({'ok': False, 'error': 'Enter a valid client name: letters, numbers and underscores only.'}), 400
+    if is_client_name_taken_today(client):
+        return jsonify({'ok': False, 'error': 'Client name was already used today.'}), 400
+    try:
+        sources = _merge_only_sources(data.get('sources'), request_type, session.get('username'))
+    except ValueError as exc:
+        return jsonify({'ok': False, 'error': str(exc)}), 400
+    allowed_channels = ('GREEN', 'BLUE', 'ARCAMAX', 'ORANGE', 'APPTNESS') if request_type == 'Doordash' else ('GREEN', 'BLUE', 'ARCAMAX', 'ORANGE')
+    selected = set()
+    for row in sources:
+        channel_names = {ch.strip().upper() for ch in (row[4] or '').split(',')}
+        selected.update(allowed_channels if 'ALL' in channel_names else channel_names.intersection(allowed_channels))
+    if not selected:
+        return jsonify({'ok': False, 'error': 'The source requests have no selected channels.'}), 400
+    # DoorDash delivers combined Email/MD5 and Orange artifacts; individual
+    # channel extracts are not regenerated by this merge-only workflow.
+    channels = ('ORANGE' if 'ORANGE' in selected else '') if request_type == 'Doordash' else ','.join(ch for ch in allowed_channels if ch in selected)
+    output_dir = str(BASE_DIR / 'output' / name)
+    request_uuid = uuid.uuid4().hex
+    source_data = json.dumps({'merge_source_ids': [row[0] for row in sources],
+                              'merge_source_names': [row[1] for row in sources]})
+    record = {'request_uuid': request_uuid, 'request_name': name, 'request_type': request_type,
+              'client_name': client, 'created_by': session['user_id'], 'criteria_type': 'merge_only',
+              'comp_type': 'include', 'channel': channels, 'criteria_value': 'Previous requests',
+              'criteria_json': source_data, 'doordash_orange_email_only': bool(sources[0][5]),
+              'output_dir': output_dir, 'overall_status': 'inprogress'}
+    try:
+        db_id = insert_request(record)
+    except Exception:
+        app.logger.exception('Failed to save merge-only request')
+        return jsonify({'ok': False, 'error': 'Unable to save the request. Check that its name is unique.'}), 400
+    cmd = [PYTHON_BIN, str(BASE_DIR / 'merge_only_runner.py'), str(db_id)]
+    try:
+        launch_job(request_uuid, name, cmd, output_dir)
+    except Exception as exc:
+        app.logger.exception('Failed to launch merge-only job')
+        update_request_db(request_uuid, overall_status='failed', finished_at=_DB_NOW,
+                          return_code=-1, stderr_text='Unable to start job: ' + str(exc))
+        return jsonify({'ok': False, 'error': 'Request was saved but the job could not be started.'}), 500
+    return jsonify({'ok': True, 'request_uuid': request_uuid, 'request_name': name})
 
 
 
@@ -1467,6 +1593,29 @@ def submit_request():
     else:
         criteria_value = None
 
+    merge_source_request_id = None
+    if merge_enabled:
+        if not merge_source_name:
+            return jsonify({'ok': False, 'error': 'Previous Request Name is required when Merge Previous Output is selected.'}), 400
+        conn = get_db()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT id, request_type, doordash_orange_email_only FROM requests WHERE request_name=%s AND overall_status='completed'",
+                    (merge_source_name,),
+                )
+                previous = cur.fetchone()
+                if not previous:
+                    return jsonify({'ok': False, 'error': 'Previous Request Name must be a completed request.'}), 400
+                if previous[1] != request_type:
+                    return jsonify({'ok': False, 'error': 'Previous merged request type should be {0}.'.format(request_type)}), 400
+                if request_type == 'Doordash' and bool(previous[2]) != doordash_orange_email_only:
+                    previous_format = 'email-only' if previous[2] else 'ESP-wise'
+                    return jsonify({'ok': False, 'error': 'Previous DoorDash request uses {0} Orange output. Select the same output format to merge.'.format(previous_format)}), 400
+                merge_source_request_id = previous[0]
+        finally:
+            conn.close()
+
     saved_zip = None
     if criteria_type == 'zips' or (criteria_items and any(item.get('type') == 'zips' for item in criteria_items)):
         if not zip_file_upload or not zip_file_upload.filename:
@@ -1477,26 +1626,6 @@ def submit_request():
         for item in criteria_items:
             if item.get('type') == 'zips':
                 item['file_path'] = str(saved_zip)
-
-    merge_source_request_id = None
-    if merge_enabled:
-        if not merge_source_name:
-            return jsonify({'ok': False, 'error': 'Previous Request Name is required when Merge Previous Output is selected.'}), 400
-        conn = get_db()
-        try:
-            with conn.cursor() as cur:
-                cur.execute(
-                    "SELECT id, request_type FROM requests WHERE request_name=%s AND overall_status='completed'",
-                    (merge_source_name,),
-                )
-                previous = cur.fetchone()
-                if not previous:
-                    return jsonify({'ok': False, 'error': 'Previous Request Name must be a completed request.'}), 400
-                if previous[1] != request_type:
-                    return jsonify({'ok': False, 'error': 'Previous merged request type should be {0}.'.format(request_type)}), 400
-                merge_source_request_id = previous[0]
-        finally:
-            conn.close()
 
     safe_name  = "".join(c if c.isalnum() or c in '-_' else '_' for c in request_name)
     output_dir = str(BASE_DIR / "output" / safe_name)
@@ -1583,3 +1712,4 @@ def health():
 if __name__ == '__main__':
     init_db()
     app.run(host='0.0.0.0', port=5000, debug=False, use_reloader=False)
+
