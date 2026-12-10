@@ -13,7 +13,7 @@ from utils import send_success_email
 from MERGE_OUTPUT.merge_output import (_snowflake_merge, _download_merged_export,
     _set_doordash_storage, _set_merge_status, update_orange_merge_source_storage)
 from REQUEST_PROCESSOR.request_processor import (fetch_request_details, get_db_with_retry,
-    setup_processor_main_logging, update_request_status, update_channel_storage,
+    setup_processor_main_logging, setup_processor_channel_logging, update_request_status, update_channel_storage,
     update_ftp_path, _post_to_ftp, _write_orange_delivery)
 from Doordash.doordash_zips import _archive_delivery_csv
 
@@ -44,6 +44,12 @@ def _source_path(row, artifact):
 def _legacy_orange(path, request_type, artifact):
     return (request_type == 'Doordash' and artifact == 'ORANGE' and
             path.rstrip('/').upper().endswith('/ORANGE_COMPLETE'))
+
+
+def _close_channel_log(channel_log):
+    for handler in list(channel_log.handlers):
+        channel_log.removeHandler(handler)
+        handler.close()
 
 
 def merge_artifact(paths, artifact, request_type, request_id, base, work, log):
@@ -100,51 +106,65 @@ def process(request_id):
             tasks[artifact] = paths
         else:
             log.info('No source output for %s; skipping.', artifact)
+            channel_log = setup_processor_channel_logging(root, artifact)
+            try:
+                channel_log.info('No source output for %s; skipping.', artifact)
+            finally:
+                _close_channel_log(channel_log)
     if not tasks:
         raise RuntimeError('No compatible source files are available for these requests.')
 
     def process_artifact(artifact, paths):
+        channel_log = setup_processor_channel_logging(root, artifact)
+        log.info('Merge-only artifact started: %s', artifact)
         # Each worker gets a private workspace: Orange creates temporary files
         # with fixed names, so sharing a directory would corrupt concurrent jobs.
-        artifact_work = work / artifact
-        artifact_work.mkdir(parents=True, exist_ok=True)
-        if artifact in ('GREEN', 'BLUE', 'ARCAMAX', 'ORANGE'):
-            update_request_status(request_id, 'Merging', artifact + '_STATUS', log)
         try:
-            result = merge_artifact(paths, artifact, kind, request_id, base, artifact_work, log)
+            artifact_work = work / artifact
+            artifact_work.mkdir(parents=True, exist_ok=True)
+            channel_log.info('Merge-only artifact started: request=%s artifact=%s sources=%s',
+                             request_id, artifact, len(paths))
+            if artifact in ('GREEN', 'BLUE', 'ARCAMAX', 'ORANGE'):
+                update_request_status(request_id, 'Merging', artifact + '_STATUS', channel_log)
+            result = merge_artifact(paths, artifact, kind, request_id, base, artifact_work, channel_log)
             s3_path, raw, count = result
             filename = '{0}_Merge_{1}_{2}.csv'.format(request['client_name'], artifact, path_date)
             if artifact == 'ORANGE':
                 context = {'final_files_dir': final, 'channel_tmp': artifact_work, 'output_file': filename,
                            'request_data': request}
-                filename, delivery, count = _write_orange_delivery(raw, context, kind, log)
+                filename, delivery, count = _write_orange_delivery(raw, context, kind, channel_log)
             else:
                 delivery = final / filename
                 raw.replace(delivery)
                 if kind == 'Doordash':
-                    delivery = _archive_delivery_csv(delivery, log)
+                    delivery = _archive_delivery_csv(delivery, channel_log)
                     filename = delivery.name
                     delivery.with_suffix('.csv').unlink()
-            ftp = _post_to_ftp(final, path_date, filename, log, request_type=kind)
+            ftp = _post_to_ftp(final, path_date, filename, channel_log, request_type=kind)
             if artifact.startswith('DOORDASH_'):
                 key = artifact.removeprefix('DOORDASH_')
-                _set_doordash_storage(request_id, key, s3_path, 'MERGED', log)
-                update_ftp_path(request_id, artifact, ftp, log, count)
+                _set_doordash_storage(request_id, key, s3_path, 'MERGED', channel_log)
+                update_ftp_path(request_id, artifact, ftp, channel_log, count)
             else:
-                update_channel_storage(request_id, artifact, s3_path, count, log)
-                _set_merge_status(request_id, artifact, 'MERGED', log)
+                update_channel_storage(request_id, artifact, s3_path, count, channel_log)
+                _set_merge_status(request_id, artifact, 'MERGED', channel_log)
                 if artifact == 'ORANGE':
-                    update_orange_merge_source_storage(request_id, s3_path, log)
-                update_ftp_path(request_id, artifact, ftp, log, count)
-                update_request_status(request_id, 'Completed', artifact + '_STATUS', log)
+                    update_orange_merge_source_storage(request_id, s3_path, channel_log)
+                update_ftp_path(request_id, artifact, ftp, channel_log, count)
+                update_request_status(request_id, 'Completed', artifact + '_STATUS', channel_log)
+            channel_log.info('Merge-only artifact completed: artifact=%s rows=%s file=%s', artifact, count, filename)
+            log.info('Merge-only artifact completed: artifact=%s rows=%s', artifact, count)
             return {'channel': artifact, 'file': filename, 'final_file_path': str(delivery),
                     'count': count, 'status': 'SUCCESS', 'ftp_path': ftp,
                     's3_path': s3_path, 'final_s3_path': s3_path, 'merge_mode': 'MERGED'}
         except Exception:
             if artifact in ('GREEN', 'BLUE', 'ARCAMAX', 'ORANGE'):
-                update_request_status(request_id, 'Failed', artifact + '_STATUS', log)
-            log.exception('Merge-only delivery failed for %s', artifact)
+                update_request_status(request_id, 'Failed', artifact + '_STATUS', channel_log)
+            channel_log.exception('Merge-only delivery failed for %s', artifact)
+            log.error('Merge-only artifact failed: %s; see its channel log', artifact)
             raise
+        finally:
+            _close_channel_log(channel_log)
     outputs, errors = {}, []
     worker_count = min(4, len(tasks))
     log.info('Merge-only parallel processing started: workers=%s artifacts=%s',

@@ -37,6 +37,9 @@ Independent merge-only artifacts run in parallel with up to four workers;
 steps for each artifact remain ordered and use separate local workspaces.
 If one artifact fails, other in-progress artifacts finish, successful FTP
 deliveries remain in place, and the overall request is marked failed.
+The run's `logs/` folder contains an overall `request_processor_*.log` and
+individual `<CHANNEL>_request_processor_*.log` files. DoorDash combined
+artifacts use `DOORDASH_EMAIL` and `DOORDASH_MD5HASH` as their log names.
 
 The merge-only runner uses `doordash_orange_email_only` and
 `ORANGE_MERGE_SOURCE_FILEPATH` from the existing requests schema. When running

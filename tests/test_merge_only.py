@@ -149,6 +149,11 @@ class MergeOnlyTests(unittest.TestCase):
                     runner.process(10)
                 self.assertEqual(ftp.call_count, 3 if kind == 'Doordash' else 2)
                 self.assertTrue(email.called)
+                logs = Path(tmp) / 'merge_only_10' / 'logs'
+                self.assertTrue(list(logs.glob('ORANGE_request_processor_*.log')))
+                if kind == 'Doordash':
+                    self.assertTrue(list(logs.glob('DOORDASH_EMAIL_request_processor_*.log')))
+                    self.assertTrue(list(logs.glob('DOORDASH_MD5HASH_request_processor_*.log')))
 
     def test_independent_artifacts_run_concurrently_with_private_workspaces(self):
         barrier = threading.Barrier(2, timeout=3)
@@ -163,6 +168,7 @@ class MergeOnlyTests(unittest.TestCase):
             def merge(paths, artifact, kind, request_id, base, work, log):
                 workspaces[artifact] = work
                 barrier.wait()
+                log.info('Channel detail: %s', artifact)
                 raw = work / (artifact + '.csv'); raw.write_text('email\na@example.com\n')
                 return base + '/' + artifact, raw, 1
             with patch.object(runner, 'fetch_request_details', return_value=request), \
@@ -179,6 +185,14 @@ class MergeOnlyTests(unittest.TestCase):
             self.assertEqual(ftp.call_count, 2)
             self.assertNotEqual(workspaces['GREEN'], workspaces['BLUE'])
             self.assertEqual(set(success.call_args.args[1]), {'GREEN', 'BLUE'})
+            logs = Path(tmp) / 'merge_only_10' / 'logs'
+            green = next(logs.glob('GREEN_request_processor_*.log')).read_text()
+            blue = next(logs.glob('BLUE_request_processor_*.log')).read_text()
+            self.assertIn('Channel detail: GREEN', green)
+            self.assertNotIn('Channel detail: BLUE', green)
+            self.assertIn('Channel detail: BLUE', blue)
+            self.assertNotIn('Channel detail: GREEN', blue)
+            self.assertIn('skipping', next(logs.glob('ORANGE_request_processor_*.log')).read_text())
 
     def test_parallel_failure_waits_for_other_artifact_and_no_success_mail(self):
         barrier = threading.Barrier(2, timeout=3)
@@ -208,7 +222,10 @@ class MergeOnlyTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, 'GREEN: simulated error'):
                     runner.process(10)
             self.assertEqual(completed, ['BLUE'])
-            statuses.assert_any_call(10, 'Failed', 'GREEN_STATUS', logging.getLogger('test'))
+            self.assertTrue(any(call.args[:3] == (10, 'Failed', 'GREEN_STATUS')
+                                for call in statuses.call_args_list))
+            logs = Path(tmp) / 'merge_only_10' / 'logs'
+            self.assertIn('simulated error', next(logs.glob('GREEN_request_processor_*.log')).read_text())
             success.assert_not_called()
 
 
